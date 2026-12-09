@@ -31,6 +31,9 @@ export async function issueRefreshToken(
     familyId: string = crypto.randomUUID()
 ): Promise<string> {
     const token = crypto.randomBytes(48).toString("base64url");
+    // Horloge du serveur Node (et non de PostgreSQL) : comparée à passwordChangedAt,
+    // elle aussi posée par Node, dans rotateRefreshToken
+    const now = new Date();
 
     await prisma.refreshToken.create({
         data: {
@@ -39,8 +42,9 @@ export async function issueRefreshToken(
             userId,
             userAgent: meta.userAgent?.slice(0, 255),
             ip: meta.ip,
+            createdAt: now,
             expiresAt: new Date(
-                Date.now() + env.JWT_REFRESH_EXPIRES_IN_DAYS * 24 * 60 * 60 * 1000
+                now.getTime() + env.JWT_REFRESH_EXPIRES_IN_DAYS * 24 * 60 * 60 * 1000
             ),
         },
     });

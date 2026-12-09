@@ -61,6 +61,47 @@ export async function logoutAll(req: Request, res: Response): Promise<void> {
     res.json({ revokedSessions });
 }
 
+// POST /api/auth/verify-email
+export async function verifyEmail(req: Request, res: Response): Promise<void> {
+    const user = await authService.verifyEmail(req.body.token);
+    res.json({ message: "Votre adresse email est vérifiée", user });
+}
+
+// POST /api/auth/resend-verification
+export async function resendVerification(req: Request, res: Response): Promise<void> {
+    await authService.resendVerificationEmail(req.user!.id);
+    res.json({ message: "Un nouvel email de vérification a été envoyé" });
+}
+
+// POST /api/auth/forgot-password
+// Réponse identique que le compte existe ou non
+export async function forgotPassword(req: Request, res: Response): Promise<void> {
+    authService.requestPasswordReset(req.body.email);
+    res.json({
+        message: "Si un compte existe avec cet email, un lien de réinitialisation a été envoyé",
+    });
+}
+
+// POST /api/auth/reset-password
+export async function resetPassword(req: Request, res: Response): Promise<void> {
+    await authService.resetPassword(req.body);
+    // Toutes les sessions ont été fermées, y compris celle de ce navigateur s'il y en avait une
+    clearRefreshCookie(res);
+    res.json({ message: "Votre mot de passe a été réinitialisé, vous pouvez vous connecter" });
+}
+
+// PATCH /api/auth/password
+// Les autres sessions sont fermées ; celle-ci reçoit de nouveaux tokens
+export async function changePassword(req: Request, res: Response): Promise<void> {
+    const { refreshToken, ...result } = await authService.changePassword(
+        req.user!.id,
+        req.body,
+        sessionMeta(req)
+    );
+    setRefreshCookie(res, refreshToken);
+    res.json(result);
+}
+
 // GET /api/auth/me
 export async function me(req: Request, res: Response): Promise<void> {
     const user = await authService.getCurrentUser(req.user!.id);

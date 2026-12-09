@@ -35,5 +35,36 @@ export const loginSchema = z.object({
     password: z.string({ error: "Le mot de passe est obligatoire" }).min(1).max(200),
 });
 
+// Token reçu dans un lien d'email (base64url, 43 caractères pour 32 octets)
+const emailToken = z
+    .string({ error: "Le token est obligatoire" })
+    .trim()
+    .regex(/^[A-Za-z0-9_-]{20,200}$/, "Token invalide");
+
+export const verifyEmailSchema = z.object({
+    token: emailToken,
+});
+
+export const forgotPasswordSchema = z.object({
+    email,
+});
+
+export const resetPasswordSchema = z.object({
+    token: emailToken,
+    newPassword,
+});
+
+export const changePasswordSchema = z
+    .object({
+        currentPassword: z.string({ error: "Le mot de passe actuel est obligatoire" }).min(1).max(200),
+        newPassword,
+    })
+    .refine((data) => data.currentPassword !== data.newPassword, {
+        path: ["newPassword"],
+        error: "Le nouveau mot de passe doit être différent de l'actuel",
+    });
+
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;

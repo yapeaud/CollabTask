@@ -49,7 +49,30 @@ const envSchema = z.object({
                     .filter(Boolean)
             )
     ),
-});
+    // URL du front utilisée dans les liens des emails (vérification, réinitialisation).
+    // Par défaut : la première URL de FRONTEND_URLS
+    APP_URL: optional(z.url({ error: "APP_URL doit être une URL valide" }).optional()),
+
+    // Envoi des emails (SMTP). Sans SMTP_HOST, les emails sont affichés dans la console
+    // (développement uniquement). Avec Mailpit en local : SMTP_HOST=localhost, SMTP_PORT=1025
+    SMTP_HOST: optional(z.string().optional()),
+    SMTP_PORT: optional(z.coerce.number().int().positive().default(587)),
+    SMTP_USER: optional(z.string().optional()),
+    SMTP_PASS: optional(z.string().optional()),
+    MAIL_FROM: optional(z.string().default("CollabTask <no-reply@collabtask.local>")),
+})
+    .superRefine((value, ctx) => {
+        if (value.NODE_ENV === "production" && !value.SMTP_HOST) {
+            ctx.addIssue({ code: "custom", path: ["SMTP_HOST"], message: "SMTP_HOST est obligatoire en production" });
+        }
+        if (value.NODE_ENV === "production" && !value.APP_URL) {
+            ctx.addIssue({ code: "custom", path: ["APP_URL"], message: "APP_URL est obligatoire en production" });
+        }
+    })
+    .transform((value) => ({
+        ...value,
+        APP_URL: (value.APP_URL ?? value.FRONTEND_URLS[0] ?? "http://localhost:5173").replace(/\/+$/, ""),
+    }));
 
 const parsed = envSchema.safeParse(process.env);
 
