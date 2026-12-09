@@ -8,9 +8,11 @@ import app from "./app.ts";
 // Importe l'instance Prisma pour communiquer avec PostgreSQL
 import prisma from "../app/lib/prisma.ts";
 
-// Récupère le port défini dans le fichier .env
-// Utilise 3000 comme port par défaut si PORT n'est pas défini
-const PORT = Number(process.env.PORT) || 3000;
+// Variables d'environnement validées au démarrage
+import { env } from "./config/env.ts";
+
+// Port défini dans le fichier .env (3000 par défaut, voir config/env.ts)
+const PORT = env.PORT;
 
 /**
  * Fonction asynchrone permettant de démarrer le serveur.
@@ -18,17 +20,11 @@ const PORT = Number(process.env.PORT) || 3000;
  * de lancer le serveur Express.
  */
 async function startServer(): Promise<void> {
-    try {
+    try { 
         // Établit la connexion avec la base de données PostgreSQL
         await prisma.$connect();
 
         console.log("Connexion PostgreSQL réussie");
-
-        // Récupère tous les utilisateurs enregistrés dans la base de données
-        const users = await prisma.user.findMany();
-
-        // Affiche la liste des utilisateurs dans la console
-        console.log("Liste des utilisateurs :", users);
 
         // Démarre le serveur Express sur le port défini
         app.listen(PORT, () => {
