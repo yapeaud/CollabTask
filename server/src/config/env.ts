@@ -29,6 +29,12 @@ const envSchema = z.object({
             .regex(/^\d+[smhd]$/, 'Format attendu : nombre + s, m, h ou d (ex: "15m")')
             .default("15m")
     ),
+    // Durée de vie du refresh token, en jours (renouvelée à chaque rotation)
+    JWT_REFRESH_EXPIRES_IN_DAYS: optional(z.coerce.number().int().min(1).max(365).default(30)),
+    // SameSite du cookie de refresh token :
+    // "strict" si le front et l'API sont sur le même site (ex: app.domaine.com + api.domaine.com),
+    // "none" s'ils sont sur des domaines différents (le cookie est alors forcément Secure)
+    REFRESH_COOKIE_SAMESITE: optional(z.enum(["strict", "lax", "none"]).default("strict")),
     // Coût de bcrypt (12 en production, peut être abaissé dans les tests)
     BCRYPT_SALT_ROUNDS: optional(z.coerce.number().int().min(4).max(15).default(12)),
     // Liste des URLs du front autorisées par CORS, séparées par des virgules

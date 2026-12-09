@@ -11,8 +11,28 @@ import prisma from "../app/lib/prisma.ts";
 // Variables d'environnement validées au démarrage
 import { env } from "./config/env.ts";
 
+// Nettoyage des sessions expirées
+import { purgeStaleRefreshTokens } from "./services/tokenService.ts";
+
 // Port défini dans le fichier .env (3000 par défaut, voir config/env.ts)
 const PORT = env.PORT;
+
+/**
+ * Supprime les refresh tokens expirés ou révoqués depuis plus de 7 jours.
+ * Une erreur de nettoyage est journalisée mais n'arrête jamais le serveur.
+ */
+function scheduleTokenCleanup(): void {
+    const run = () =>
+        purgeStaleRefreshTokens()
+            .then((count) => {
+                if (count > 0) console.log(`${count} refresh token(s) périmé(s) supprimé(s)`);
+            })
+            .catch((error: unknown) => console.error("Erreur de nettoyage des tokens :", error));
+
+    void run();
+    // unref : ce minuteur n'empêche pas le processus de s'arrêter
+    setInterval(run, 24 * 60 * 60 * 1000).unref();
+}
 
 /**
  * Fonction asynchrone permettant de démarrer le serveur.
@@ -25,6 +45,9 @@ async function startServer(): Promise<void> {
         await prisma.$connect();
 
         console.log("Connexion PostgreSQL réussie");
+
+        // Nettoie les refresh tokens périmés au démarrage puis toutes les 24 h
+        scheduleTokenCleanup();
 
         // Démarre le serveur Express sur le port défini
         app.listen(PORT, () => {

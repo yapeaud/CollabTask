@@ -28,6 +28,25 @@ export const loginLimiter = rateLimit({
 });
 
 /**
+ * Renouvellement de session : 30 requêtes maximum par IP et par minute.
+ * Large pour un usage normal (un appel toutes les 15 min par onglet),
+ * mais bloque les tentatives de deviner un refresh token.
+ */
+export const refreshLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 30,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    skip,
+    message: {
+        error: {
+            code: "TOO_MANY_REQUESTS",
+            message: "Trop de requêtes, réessayez plus tard",
+        },
+    },
+});
+
+/**
  * Inscription : 10 comptes maximum par IP et par heure.
  */
 export const registerLimiter = rateLimit({
