@@ -2,6 +2,8 @@ import { Router } from "express";
 
 import prisma from "../../app/lib/prisma.ts";
 import authRoutes from "./auth.routes.ts";
+import projectRoutes from "./projects.routes.ts";
+import userRoutes from "./users.routes.ts";
 
 // Routeur principal de l'API, monté sur /api dans app.ts
 const router = Router();
@@ -14,5 +16,11 @@ router.get("/", async (_req, res) => {
 
 // Routes d'authentification
 router.use("/auth", authRoutes);
+
+// Projets, membres et tâches (protégés par les permissions de projet)
+router.use("/projects", projectRoutes);
+
+// Administration des utilisateurs (rôle global ADMIN)
+router.use("/users", userRoutes);
 
 export default router;

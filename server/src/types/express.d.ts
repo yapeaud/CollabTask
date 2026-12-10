@@ -8,6 +8,13 @@ declare global {
                 role: "USER" | "ADMIN";
                 emailVerified: boolean;
             };
+            // Accès au projet de l'URL, posé par requireProjectPermission
+            membership?: {
+                projectId: string;
+                role: "OWNER" | "MANAGER" | "MEMBER" | "VIEWER";
+                // true si l'accès vient du rôle ADMIN global (et non d'une appartenance au projet)
+                viaAdmin: boolean;
+            };
         }
     }
 }
