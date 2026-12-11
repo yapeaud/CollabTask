@@ -14,14 +14,24 @@ export type AccessTokenPayload = {
     sub: string; // id de l'utilisateur
     role: UserRole;
     iat: number; // date d'émission (secondes)
+    iat_ms?: number; // date d'émission (millisecondes)
     exp: number; // date d'expiration (secondes)
 };
+
+/**
+ * Date d'émission du token en millisecondes.
+ * iat (standard JWT) n'est précis qu'à la seconde : un token émis dans la même seconde
+ * qu'un changement de mot de passe ne serait pas détecté comme antérieur.
+ */
+export function issuedAtMs(payload: AccessTokenPayload): number {
+    return typeof payload.iat_ms === "number" ? payload.iat_ms : payload.iat * 1000;
+}
 
 /**
  * Crée un access token JWT de courte durée (15 min par défaut).
  */
 export function signAccessToken(user: { id: string; role: UserRole }): string {
-    return jwt.sign({ role: user.role }, env.JWT_ACCESS_SECRET, {
+    return jwt.sign({ role: user.role, iat_ms: Date.now() }, env.JWT_ACCESS_SECRET, {
         algorithm: "HS256",
         subject: user.id,
         issuer: ISSUER,

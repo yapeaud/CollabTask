@@ -2,7 +2,7 @@ import type { RequestHandler } from "express";
 
 import prisma from "../../app/lib/prisma.ts";
 import { AppError } from "../utils/AppError.ts";
-import { verifyAccessToken, type UserRole } from "../utils/jwt.ts";
+import { issuedAtMs, verifyAccessToken, type UserRole } from "../utils/jwt.ts";
 
 /**
  * Vérifie l'access token envoyé dans l'en-tête Authorization: Bearer <token>
@@ -31,11 +31,9 @@ export const authenticate: RequestHandler = async (req, _res, next) => {
         throw new AppError(401, "TOKEN_INVALID", "Token invalide");
     }
 
-    // iat est en secondes : on compare à la seconde près
-    if (
-        user.passwordChangedAt &&
-        payload.iat < Math.floor(user.passwordChangedAt.getTime() / 1000)
-    ) {
+    // Comparaison à la milliseconde (claim iat_ms) : un token émis juste avant
+    // le changement de mot de passe, même dans la même seconde, est refusé
+    if (user.passwordChangedAt && issuedAtMs(payload) < user.passwordChangedAt.getTime()) {
         throw new AppError(401, "TOKEN_REVOKED", "Session expirée, veuillez vous reconnecter");
     }
 
