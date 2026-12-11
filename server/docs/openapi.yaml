@@ -1,0 +1,1084 @@
+openapi: 3.1.0
+
+info:
+  title: CollabTask API
+  version: 1.0.0
+  description: |
+    API de travail collaboratif et de gestion de projets.
+
+    ## Authentification
+
+    L'API utilise **deux tokens** :
+
+    | Token | Durée | Où il circule | Rôle |
+    |---|---|---|---|
+    | Access token (JWT) | 15 min | En-tête `Authorization: Bearer <token>` | Authentifie chaque requête |
+    | Refresh token (opaque) | 30 jours | Cookie `refreshToken` (httpOnly, `Path=/api/auth`) | Obtient un nouvel access token |
+
+    Le refresh token n'apparaît **jamais** dans le JSON : le navigateur le gère seul.
+    Le front doit envoyer ses requêtes avec `credentials: "include"` (fetch) ou
+    `withCredentials: true` (axios).
+
+    ### Cycle de vie des tokens (à implémenter côté front)
+
+    1. `POST /auth/login` → garder `accessToken` **en mémoire** (pas dans le localStorage).
+    2. Appeler l'API avec `Authorization: Bearer <accessToken>`.
+    3. Réponse `401` avec le code `TOKEN_EXPIRED` → appeler `POST /auth/refresh`
+       (**un seul appel à la fois**, même avec plusieurs onglets ou requêtes en parallèle),
+       puis rejouer la requête avec le nouveau token.
+    4. Tout autre `401` (ou un `401` sur `/auth/refresh`) → renvoyer vers la page de connexion.
+    5. Au chargement de l'application : appeler `POST /auth/refresh` pour restaurer la session.
+
+    Chaque `refresh` remplace le refresh token (rotation). Réutiliser un ancien refresh token
+    est traité comme un vol : toute la session est fermée (`REFRESH_REUSED`).
+
+    ## Format des erreurs
+
+    Toutes les erreurs ont la même forme :
+
+    ```json
+    { "error": { "code": "TOKEN_EXPIRED", "message": "Le token a expiré" } }
+    ```
+
+    Le front doit se baser sur `code` (stable), jamais sur `message` (texte pour l'utilisateur).
+    Les erreurs de validation (`400 VALIDATION_ERROR`) ajoutent `details` : la liste des champs en erreur.
+
+    ## Permissions dans un projet
+
+    | Droit | OWNER | MANAGER | MEMBER | VIEWER |
+    |---|:-:|:-:|:-:|:-:|
+    | Lire le projet, ses membres, ses tâches | ✔ | ✔ | ✔ | ✔ |
+    | Modifier le projet | ✔ | ✔ | | |
+    | Supprimer le projet | ✔ | | | |
+    | Gérer les membres | ✔ | ✔ (rôles inférieurs) | | |
+    | Créer une tâche | ✔ | ✔ | ✔ | |
+    | Modifier une tâche | toutes | toutes | créées ou assignées | |
+    | Supprimer une tâche | toutes | toutes | créées | |
+
+    Un utilisateur non membre reçoit **404** (et non 403) : l'existence du projet n'est pas révélée.
+    Le rôle global `ADMIN` donne accès à tous les projets avec les droits d'un `OWNER`.
+
+    Toutes les routes `/projects` exigent un **email vérifié** (`403 EMAIL_NOT_VERIFIED` sinon).
+
+    ## Limitation du nombre de requêtes
+
+    Certaines routes sont limitées (`429`). Les en-têtes `RateLimit` et `RateLimit-Policy`
+    indiquent la limite et le temps restant.
+
+servers:
+  - url: /api
+    description: Serveur courant
+
+tags:
+  - name: Authentification
+    description: Inscription, connexion, session et profil
+  - name: Email
+    description: Vérification de l'adresse email
+  - name: Mot de passe
+    description: Mot de passe oublié, réinitialisation et changement
+  - name: Projets
+  - name: Membres
+    description: Membres d'un projet et leurs rôles
+  - name: Tâches
+  - name: Administration
+    description: Réservé au rôle global ADMIN
+  - name: Santé
+
+paths:
+  # ───────────────────────── Santé ─────────────────────────
+  /:
+    get:
+      tags: [Santé]
+      summary: Vérifie que l'API et la base de données répondent
+      operationId: health
+      security: []
+      responses:
+        "200":
+          description: API opérationnelle
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  database: { type: string, example: ok }
+
+  # ───────────────────────── Authentification ─────────────────────────
+  /auth/register:
+    post:
+      tags: [Authentification]
+      summary: Crée un compte et ouvre une session
+      description: |
+        Crée le compte, envoie un email de vérification (lien valable 24 h) et ouvre une session :
+        l'access token est dans la réponse, le refresh token dans le cookie.
+
+        L'email est enregistré en minuscules. Les champs non prévus (ex : `role`) sont ignorés.
+
+        Limite : 10 inscriptions par IP et par heure.
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, example: alice@example.com }
+                password: { $ref: "#/components/schemas/NewPassword" }
+                name: { type: string, minLength: 1, maxLength: 100, example: Alice }
+      responses:
+        "201":
+          description: Compte créé, session ouverte
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SetRefreshCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthResponse" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "409":
+          description: "`EMAIL_ALREADY_USED` : un compte existe déjà avec cet email"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: EMAIL_ALREADY_USED, message: Un compte existe déjà avec cet email } }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  /auth/login:
+    post:
+      tags: [Authentification]
+      summary: Connexion
+      description: |
+        Vérifie l'email et le mot de passe puis ouvre une session.
+
+        La réponse est **identique** que l'email soit inconnu ou le mot de passe faux,
+        pour ne pas révéler quels comptes existent.
+
+        Limite : 5 échecs par IP et par email sur 15 minutes (`429 TOO_MANY_ATTEMPTS`).
+        Les connexions réussies ne sont pas comptées.
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, example: alice@collabtask.local }
+                password: { type: string, example: "Password123!" }
+      responses:
+        "200":
+          description: Connecté, session ouverte
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SetRefreshCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthResponse" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401":
+          description: "`INVALID_CREDENTIALS` : email ou mot de passe incorrect"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: INVALID_CREDENTIALS, message: Email ou mot de passe incorrect } }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  /auth/refresh:
+    post:
+      tags: [Authentification]
+      summary: Renouvelle l'access token
+      description: |
+        Échange le refresh token (cookie) contre un nouvel access token et un **nouveau** refresh token.
+        L'ancien refresh token devient inutilisable.
+
+        En cas d'échec, le cookie est effacé : le front doit renvoyer vers la connexion.
+
+        | Code | Cause |
+        |---|---|
+        | `REFRESH_MISSING` | Pas de cookie |
+        | `REFRESH_INVALID` | Token inconnu |
+        | `REFRESH_EXPIRED` | Session expirée (30 jours sans activité) |
+        | `REFRESH_REUSED` | Token déjà utilisé : vol probable, toute la session est fermée |
+        | `REFRESH_REVOKED` | Le mot de passe a changé depuis l'ouverture de la session |
+
+        Limite : 30 requêtes par IP et par minute.
+      operationId: refresh
+      security:
+        - refreshCookie: []
+      responses:
+        "200":
+          description: Nouveaux tokens
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SetRefreshCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthResponse" }
+        "401":
+          description: Session invalide (voir le tableau des codes)
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/ClearRefreshCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: REFRESH_EXPIRED, message: "Session expirée, veuillez vous reconnecter" } }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  /auth/logout:
+    post:
+      tags: [Authentification]
+      summary: Déconnexion de l'appareil courant
+      description: Ferme la session liée au cookie et efface le cookie. Répond 204 même sans cookie.
+      operationId: logout
+      security:
+        - refreshCookie: []
+        - {}
+      responses:
+        "204":
+          description: Déconnecté
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/ClearRefreshCookie" }
+
+  /auth/logout-all:
+    post:
+      tags: [Authentification]
+      summary: Déconnexion de tous les appareils
+      description: |
+        Ferme toutes les sessions de l'utilisateur (tous les refresh tokens).
+        Les access tokens déjà émis restent valides jusqu'à leur expiration (15 min au plus).
+      operationId: logoutAll
+      responses:
+        "200":
+          description: Sessions fermées
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/ClearRefreshCookie" }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revokedSessions: { type: integer, example: 3 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /auth/me:
+    get:
+      tags: [Authentification]
+      summary: Profil de l'utilisateur connecté
+      operationId: me
+      responses:
+        "200":
+          description: Profil
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  # ───────────────────────── Email ─────────────────────────
+  /auth/verify-email:
+    post:
+      tags: [Email]
+      summary: Valide l'adresse email
+      description: |
+        Le lien reçu par email ouvre la page `/verify-email?token=...` du front,
+        qui envoie le token à cette route. Un lien ne sert qu'une fois et expire après 24 h.
+
+        Limite : 20 essais par IP sur 15 minutes.
+      operationId: verifyEmail
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { $ref: "#/components/schemas/EmailToken" }
+      responses:
+        "200":
+          description: Email vérifié
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string, example: Votre adresse email est vérifiée }
+                  user: { $ref: "#/components/schemas/User" }
+        "400": { $ref: "#/components/responses/InvalidEmailToken" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  /auth/resend-verification:
+    post:
+      tags: [Email]
+      summary: Renvoie l'email de vérification
+      description: |
+        Envoie un nouveau lien ; le précédent ne fonctionne plus.
+        Limite : 3 envois par utilisateur et par heure.
+      operationId: resendVerification
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400":
+          description: "`EMAIL_ALREADY_VERIFIED` : l'adresse est déjà vérifiée"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  # ───────────────────────── Mot de passe ─────────────────────────
+  /auth/forgot-password:
+    post:
+      tags: [Mot de passe]
+      summary: Demande un lien de réinitialisation
+      description: |
+        Si un compte existe avec cet email, un lien valable **1 heure** est envoyé
+        (page `/reset-password?token=...` du front). Une nouvelle demande annule le lien précédent.
+
+        La réponse est **toujours la même**, que le compte existe ou non.
+
+        Limites : 3 demandes par email et par heure, 20 par IP et par heure.
+      operationId: forgotPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  /auth/reset-password:
+    post:
+      tags: [Mot de passe]
+      summary: Réinitialise le mot de passe
+      description: |
+        Applique le nouveau mot de passe à partir du lien reçu par email, puis :
+        - ferme **toutes** les sessions (l'utilisateur doit se reconnecter) ;
+        - marque l'email comme vérifié ;
+        - envoie un email de notification.
+
+        Limite : 20 essais par IP sur 15 minutes.
+      operationId: resetPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, newPassword]
+              properties:
+                token: { $ref: "#/components/schemas/EmailToken" }
+                newPassword: { $ref: "#/components/schemas/NewPassword" }
+      responses:
+        "200":
+          description: Mot de passe réinitialisé
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/ClearRefreshCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "400": { $ref: "#/components/responses/InvalidEmailToken" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  /auth/password:
+    patch:
+      tags: [Mot de passe]
+      summary: Change le mot de passe de l'utilisateur connecté
+      description: |
+        Exige le mot de passe actuel. Après le changement :
+        - **toutes** les autres sessions sont fermées et les anciens access tokens refusés ;
+        - l'appareil courant reçoit de nouveaux tokens (il reste connecté) ;
+        - un email de notification est envoyé.
+
+        Limite : 5 échecs par utilisateur sur 15 minutes.
+      operationId: changePassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string }
+                newPassword: { $ref: "#/components/schemas/NewPassword" }
+      responses:
+        "200":
+          description: Mot de passe changé, nouveaux tokens
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SetRefreshCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthResponse" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401":
+          description: "`INVALID_CURRENT_PASSWORD`, ou access token invalide"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: INVALID_CURRENT_PASSWORD, message: Le mot de passe actuel est incorrect } }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  # ───────────────────────── Projets ─────────────────────────
+  /projects:
+    get:
+      tags: [Projets]
+      summary: Liste les projets dont l'utilisateur est membre
+      operationId: listProjects
+      responses:
+        "200":
+          description: Projets, du plus récemment modifié au plus ancien
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projects:
+                    type: array
+                    items: { $ref: "#/components/schemas/ProjectListItem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+    post:
+      tags: [Projets]
+      summary: Crée un projet
+      description: Le créateur devient `OWNER` du projet.
+      operationId: createProject
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100, example: Refonte du site }
+                description: { type: string, maxLength: 2000 }
+      responses:
+        "201":
+          description: Projet créé
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project: { $ref: "#/components/schemas/Project" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+
+  /projects/{projectId}:
+    parameters:
+      - $ref: "#/components/parameters/ProjectId"
+    get:
+      tags: [Projets]
+      summary: Détail d'un projet
+      description: "Permission : `project.read` (tous les membres)."
+      operationId: getProject
+      responses:
+        "200":
+          description: Projet, avec le rôle de l'utilisateur
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project: { $ref: "#/components/schemas/Project" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+        "404": { $ref: "#/components/responses/ProjectNotFound" }
+    patch:
+      tags: [Projets]
+      summary: Modifie un projet
+      description: "Permission : `project.update` (OWNER, MANAGER)."
+      operationId: updateProject
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                description: { type: [string, "null"], maxLength: 2000 }
+      responses:
+        "200":
+          description: Projet modifié
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project: { $ref: "#/components/schemas/ProjectBase" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/ProjectNotFound" }
+    delete:
+      tags: [Projets]
+      summary: Supprime un projet
+      description: "Permission : `project.delete` (OWNER). Supprime aussi les membres et les tâches."
+      operationId: deleteProject
+      responses:
+        "204": { description: Projet supprimé }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/ProjectNotFound" }
+
+  # ───────────────────────── Membres ─────────────────────────
+  /projects/{projectId}/members:
+    parameters:
+      - $ref: "#/components/parameters/ProjectId"
+    get:
+      tags: [Membres]
+      summary: Liste les membres du projet
+      description: "Permission : `member.read` (tous les membres)."
+      operationId: listMembers
+      responses:
+        "200":
+          description: Membres, par date d'arrivée
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  members:
+                    type: array
+                    items: { $ref: "#/components/schemas/Member" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+        "404": { $ref: "#/components/responses/ProjectNotFound" }
+    post:
+      tags: [Membres]
+      summary: Ajoute un utilisateur existant au projet
+      description: |
+        Permission : `member.manage` (OWNER, MANAGER).
+        Un MANAGER ne peut attribuer que `MEMBER` ou `VIEWER` (`403 ROLE_NOT_ASSIGNABLE`).
+      operationId: addMember
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+                role:
+                  allOf: [{ $ref: "#/components/schemas/ProjectRole" }]
+                  default: MEMBER
+      responses:
+        "201":
+          description: Membre ajouté
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  member: { $ref: "#/components/schemas/Member" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: "`PROJECT_NOT_FOUND`, ou `USER_NOT_FOUND` : aucun utilisateur avec cet email"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: "`ALREADY_MEMBER` : l'utilisateur est déjà membre"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /projects/{projectId}/members/{userId}:
+    parameters:
+      - $ref: "#/components/parameters/ProjectId"
+      - $ref: "#/components/parameters/UserId"
+    patch:
+      tags: [Membres]
+      summary: Change le rôle d'un membre
+      description: |
+        Permission : `member.manage` (OWNER, MANAGER), avec les règles suivantes :
+        - on ne gère que les membres de rang inférieur et on n'attribue qu'un rôle inférieur au sien (sauf OWNER) ;
+        - on ne change pas son propre rôle (`403 CANNOT_CHANGE_OWN_ROLE`) ;
+        - le dernier OWNER ne peut pas être rétrogradé (`409 LAST_OWNER`).
+      operationId: updateMember
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { $ref: "#/components/schemas/ProjectRole" }
+      responses:
+        "200":
+          description: Rôle modifié
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  member: { $ref: "#/components/schemas/Member" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MemberNotFound" }
+        "409": { $ref: "#/components/responses/LastOwner" }
+    delete:
+      tags: [Membres]
+      summary: Retire un membre, ou quitte le projet
+      description: |
+        - `userId` = soi-même : quitter le projet (tout membre).
+        - Sinon : permission `member.manage` et rang supérieur à la personne retirée.
+
+        Les tâches assignées à la personne dans ce projet sont désassignées.
+        Le dernier OWNER ne peut pas partir (`409 LAST_OWNER`).
+      operationId: removeMember
+      responses:
+        "204": { description: Membre retiré }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/MemberNotFound" }
+        "409": { $ref: "#/components/responses/LastOwner" }
+
+  # ───────────────────────── Tâches ─────────────────────────
+  /projects/{projectId}/tasks:
+    parameters:
+      - $ref: "#/components/parameters/ProjectId"
+    get:
+      tags: [Tâches]
+      summary: Liste les tâches du projet
+      description: "Permission : `task.read` (tous les membres)."
+      operationId: listTasks
+      responses:
+        "200":
+          description: Tâches, de la plus récente à la plus ancienne
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tasks:
+                    type: array
+                    items: { $ref: "#/components/schemas/Task" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+        "404": { $ref: "#/components/responses/ProjectNotFound" }
+    post:
+      tags: [Tâches]
+      summary: Crée une tâche
+      description: |
+        Permission : `task.create` (OWNER, MANAGER, MEMBER).
+        La personne assignée doit être membre du projet (`400 ASSIGNEE_NOT_MEMBER`).
+      operationId: createTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 200, example: Rédiger les specs }
+                description: { type: string, maxLength: 5000 }
+                assigneeId: { type: [string, "null"], format: uuid }
+      responses:
+        "201":
+          description: Tâche créée
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task: { $ref: "#/components/schemas/Task" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/ProjectNotFound" }
+
+  /projects/{projectId}/tasks/{taskId}:
+    parameters:
+      - $ref: "#/components/parameters/ProjectId"
+      - $ref: "#/components/parameters/TaskId"
+    get:
+      tags: [Tâches]
+      summary: Détail d'une tâche
+      description: |
+        Permission : `task.read`. La tâche doit appartenir au projet de l'URL,
+        sinon `404 TASK_NOT_FOUND` (même si elle existe dans un autre projet).
+      operationId: getTask
+      responses:
+        "200":
+          description: Tâche
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task: { $ref: "#/components/schemas/Task" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+        "404": { $ref: "#/components/responses/TaskNotFound" }
+    patch:
+      tags: [Tâches]
+      summary: Modifie une tâche
+      description: |
+        - OWNER, MANAGER : toutes les tâches (`task.update`).
+        - MEMBER : les tâches qu'il a créées ou qui lui sont assignées (`task.updateOwn`).
+      operationId: updateTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                title: { type: string, minLength: 1, maxLength: 200 }
+                description: { type: [string, "null"], maxLength: 5000 }
+                assigneeId: { type: [string, "null"], format: uuid }
+      responses:
+        "200":
+          description: Tâche modifiée
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task: { $ref: "#/components/schemas/Task" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/TaskNotFound" }
+    delete:
+      tags: [Tâches]
+      summary: Supprime une tâche
+      description: |
+        - OWNER, MANAGER : toutes les tâches (`task.delete`).
+        - MEMBER : les tâches qu'il a créées (`task.deleteOwn`).
+      operationId: deleteTask
+      responses:
+        "204": { description: Tâche supprimée }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/TaskNotFound" }
+
+  # ───────────────────────── Administration ─────────────────────────
+  /users:
+    get:
+      tags: [Administration]
+      summary: Liste paginée des utilisateurs
+      description: Réservé au rôle global `ADMIN`.
+      operationId: listUsers
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        "200":
+          description: Page d'utilisateurs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/User" }
+                  page: { type: integer, example: 1 }
+                  pageSize: { type: integer, example: 20 }
+                  total: { type: integer, example: 42 }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /users/{userId}/role:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+    patch:
+      tags: [Administration]
+      summary: Change le rôle global d'un utilisateur
+      description: |
+        Réservé au rôle global `ADMIN`. Pris en compte **immédiatement**, sans reconnexion.
+        Un administrateur ne peut pas se retirer lui-même le rôle `ADMIN` (`400 CANNOT_DEMOTE_SELF`).
+      operationId: updateUserRole
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { $ref: "#/components/schemas/Role" }
+      responses:
+        "200":
+          description: Rôle modifié
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: "#/components/schemas/User" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: "`USER_NOT_FOUND`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+# ───────────────────────── Composants ─────────────────────────
+security:
+  - bearerAuth: []
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token obtenu par `/auth/login`, `/auth/register` ou `/auth/refresh` (15 min).
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: refreshToken
+      description: Cookie httpOnly posé par l'API. Le navigateur l'envoie automatiquement aux routes `/api/auth`.
+
+  parameters:
+    ProjectId:
+      name: projectId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    TaskId:
+      name: taskId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  headers:
+    SetRefreshCookie:
+      description: "`refreshToken=<token>; Max-Age=2592000; Path=/api/auth; HttpOnly; SameSite=Strict` (+ `Secure` en production)"
+      schema: { type: string }
+    ClearRefreshCookie:
+      description: Efface le cookie `refreshToken`
+      schema: { type: string }
+
+  schemas:
+    Role:
+      type: string
+      enum: [USER, ADMIN]
+      description: Rôle global sur la plateforme
+    ProjectRole:
+      type: string
+      enum: [OWNER, MANAGER, MEMBER, VIEWER]
+      description: Rôle dans un projet
+    NewPassword:
+      type: string
+      minLength: 8
+      description: Au moins 8 caractères, au plus 72 octets, avec au moins une lettre et un chiffre.
+      example: Secret123
+    EmailToken:
+      type: string
+      pattern: "^[A-Za-z0-9_-]{20,200}$"
+      description: Token lu dans le paramètre `token` du lien reçu par email
+
+    User:
+      type: object
+      description: Données publiques d'un utilisateur (le hash du mot de passe n'est jamais renvoyé)
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        name: { type: [string, "null"] }
+        role: { $ref: "#/components/schemas/Role" }
+        emailVerifiedAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+    UserRef:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: [string, "null"] }
+
+    AuthResponse:
+      type: object
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        accessToken: { type: string, example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9... }
+        tokenType: { type: string, enum: [Bearer] }
+        expiresIn: { type: integer, description: Durée de vie de l'access token en secondes, example: 900 }
+
+    ProjectBase:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    Project:
+      allOf:
+        - $ref: "#/components/schemas/ProjectBase"
+        - type: object
+          properties:
+            myRole: { $ref: "#/components/schemas/ProjectRole" }
+    ProjectListItem:
+      allOf:
+        - $ref: "#/components/schemas/Project"
+        - type: object
+          properties:
+            membersCount: { type: integer }
+            tasksCount: { type: integer }
+
+    Member:
+      type: object
+      properties:
+        role: { $ref: "#/components/schemas/ProjectRole" }
+        joinedAt: { type: string, format: date-time }
+        user:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: [string, "null"] }
+            email: { type: string, format: email }
+
+    Task:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: [string, "null"] }
+        projectId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        creator: { $ref: "#/components/schemas/UserRef" }
+        assignee:
+          oneOf:
+            - $ref: "#/components/schemas/UserRef"
+            - type: "null"
+
+    Message:
+      type: object
+      properties:
+        message: { type: string }
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, description: Identifiant stable de l'erreur, à utiliser côté front }
+            message: { type: string, description: Texte lisible, à afficher à l'utilisateur }
+            details:
+              type: array
+              description: Champs en erreur (uniquement pour VALIDATION_ERROR)
+              items:
+                type: object
+                properties:
+                  path: { type: string, example: password }
+                  message: { type: string, example: Le mot de passe doit contenir au moins 8 caractères }
+
+  responses:
+    Message:
+      description: Opération effectuée
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Message" }
+    ValidationError:
+      description: "`VALIDATION_ERROR` : données invalides (voir `details`), ou `INVALID_JSON`"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error:
+              code: VALIDATION_ERROR
+              message: Les données envoyées sont invalides
+              details:
+                - { path: password, message: Le mot de passe doit contenir au moins 8 caractères }
+    Unauthorized:
+      description: |
+        Access token absent ou refusé :
+
+        | Code | Cause | Action du front |
+        |---|---|---|
+        | `TOKEN_MISSING` | Pas d'en-tête `Authorization: Bearer` | Connexion |
+        | `TOKEN_EXPIRED` | Token expiré | `POST /auth/refresh` puis rejouer |
+        | `TOKEN_INVALID` | Signature invalide ou compte supprimé | Connexion |
+        | `TOKEN_REVOKED` | Mot de passe changé depuis l'émission | Connexion |
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: TOKEN_EXPIRED, message: Le token a expiré } }
+    EmailNotVerified:
+      description: "`EMAIL_NOT_VERIFIED` : l'adresse email doit être vérifiée"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: EMAIL_NOT_VERIFIED, message: Veuillez vérifier votre adresse email } }
+    Forbidden:
+      description: |
+        Droits insuffisants : `FORBIDDEN`, `ROLE_NOT_ASSIGNABLE`, `CANNOT_CHANGE_OWN_ROLE`,
+        ou `EMAIL_NOT_VERIFIED`
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: FORBIDDEN, message: "Vous n'avez pas les droits pour cette action" } }
+    ProjectNotFound:
+      description: "`PROJECT_NOT_FOUND` : le projet n'existe pas **ou** l'utilisateur n'en est pas membre"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: PROJECT_NOT_FOUND, message: Projet introuvable } }
+    MemberNotFound:
+      description: "`PROJECT_NOT_FOUND` ou `MEMBER_NOT_FOUND`"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TaskNotFound:
+      description: "`PROJECT_NOT_FOUND`, ou `TASK_NOT_FOUND` : la tâche n'existe pas dans ce projet"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    LastOwner:
+      description: "`LAST_OWNER` : le projet doit garder au moins un OWNER"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    InvalidEmailToken:
+      description: "`INVALID_OR_EXPIRED_TOKEN` : lien inconnu, déjà utilisé, remplacé ou expiré (ou `VALIDATION_ERROR`)"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: INVALID_OR_EXPIRED_TOKEN, message: "Ce lien est invalide ou a expiré, veuillez en demander un nouveau" } }
+    TooManyRequests:
+      description: "`TOO_MANY_REQUESTS` ou `TOO_MANY_ATTEMPTS` : limite atteinte"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: TOO_MANY_ATTEMPTS, message: "Trop de tentatives, réessayez dans 15 minutes" } }

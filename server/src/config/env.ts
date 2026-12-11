@@ -60,6 +60,9 @@ const envSchema = z.object({
     SMTP_USER: optional(z.string().optional()),
     SMTP_PASS: optional(z.string().optional()),
     MAIL_FROM: optional(z.string().default("CollabTask <no-reply@collabtask.local>")),
+
+    // Documentation Swagger sur /api/docs. Par défaut : activée sauf en production
+    API_DOCS_ENABLED: optional(z.enum(["true", "false"]).optional()),
 })
     .superRefine((value, ctx) => {
         if (value.NODE_ENV === "production" && !value.SMTP_HOST) {
@@ -72,6 +75,9 @@ const envSchema = z.object({
     .transform((value) => ({
         ...value,
         APP_URL: (value.APP_URL ?? value.FRONTEND_URLS[0] ?? "http://localhost:5173").replace(/\/+$/, ""),
+        API_DOCS_ENABLED: value.API_DOCS_ENABLED
+            ? value.API_DOCS_ENABLED === "true"
+            : value.NODE_ENV !== "production",
     }));
 
 const parsed = envSchema.safeParse(process.env);

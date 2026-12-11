@@ -7,6 +7,7 @@ import cookieParser from "cookie-parser";
 
 import { env } from "./config/env.ts";
 import apiRouter from "./routes/index.ts";
+import docsRouter from "./routes/docs.routes.ts";
 import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.ts";
 
 // Crée l'application Express
@@ -39,6 +40,11 @@ app.use(cookieParser());
 app.get("/", (_req: Request, res: Response) => {
     res.json({ message: "API CollabTask opérationnelle" });
 });
+
+// Documentation de l'API (Swagger UI), désactivée par défaut en production
+if (env.API_DOCS_ENABLED) {
+    app.use("/api/docs", docsRouter);
+}
 
 // Routes de l'API
 app.use("/api", apiRouter);

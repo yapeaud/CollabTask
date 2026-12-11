@@ -4,3 +4,6 @@
 dist/
 *.log
 /app/generated/prisma
+
+# Variables de la base de test (contient le mot de passe PostgreSQL)
+.env.test
