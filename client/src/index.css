@@ -1,1 +1,64 @@
 @import "tailwindcss";
+
+/*
+ * Palette tirée du logo (src/assets/img/logo.png) :
+ * - navy    : fond du logo        #091B3F
+ * - brand   : bleu de « Task »    #0992F0
+ * - accent  : personnage orange   #F79E00
+ * - success : personnage vert     #2CAE4A
+ *
+ * Contraste : pour du texte blanc sur fond bleu, ou du texte bleu sur fond blanc,
+ * utiliser brand-600 ou plus foncé (brand-500 est trop clair pour du petit texte).
+ */
+@theme {
+  --color-navy-50: #eef2f9;
+  --color-navy-100: #d6deee;
+  --color-navy-200: #adbddc;
+  --color-navy-300: #7d95c2;
+  --color-navy-400: #4e6ba3;
+  --color-navy-500: #2f4c85;
+  --color-navy-600: #1d3a70;
+  --color-navy-700: #122c5c;
+  --color-navy-800: #0c224b;
+  --color-navy-900: #091b3f;
+  --color-navy-950: #06122b;
+
+  --color-brand-50: #eaf5fe;
+  --color-brand-100: #cfe8fd;
+  --color-brand-200: #a1d2fb;
+  --color-brand-300: #67b7f8;
+  --color-brand-400: #2fa0f4;
+  --color-brand-500: #0992f0;
+  --color-brand-600: #0075d1;
+  --color-brand-700: #005daa;
+  --color-brand-800: #064f8b;
+  --color-brand-900: #0b4372;
+
+  --color-accent-50: #fff8e6;
+  --color-accent-100: #ffedbf;
+  --color-accent-400: #fbb733;
+  --color-accent-500: #f79e00;
+  --color-accent-600: #d98200;
+  --color-accent-700: #b06700;
+  --color-accent-800: #8a5000;
+
+  --color-success-50: #ecf9ef;
+  --color-success-100: #d0f0d8;
+  --color-success-500: #2cae4a;
+  --color-success-600: #23913c;
+  --color-success-700: #1d7432;
+}
+
+@layer base {
+  html {
+    @apply bg-slate-50 text-slate-900 antialiased;
+  }
+
+  body {
+    @apply min-h-screen;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-brand-500;
+  }
+}
