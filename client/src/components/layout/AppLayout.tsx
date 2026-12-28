@@ -55,6 +55,9 @@ export function AppLayout() {
               <p className="font-medium">{user?.name ?? user?.email}</p>
               {user?.role === 'ADMIN' && <p className="text-xs text-accent-400">Administrateur</p>}
             </div>
+            <button>
+              
+            </button>
             <button
               type="button"
               onClick={handleLogout}
