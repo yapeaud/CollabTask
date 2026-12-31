@@ -3,8 +3,8 @@ import * as service from "../services/notifservice.ts"
 import { success } from "zod";
 
 
-
-//Controlleur pour la créqtion dùune nouvelle notification
+// POST /api/notifs/create
+//Controlleur pour la création dùune nouvelle notification
 export async function createNotification(req:Request,res:Response):Promise<void>{
     const authorId=req.user?.id ?? "";
     const notification= await service.createNotif(
@@ -18,25 +18,28 @@ export async function createNotification(req:Request,res:Response):Promise<void>
     }
 }
 
+// GET /api/notifs/read
 //Controlleur por lire les notification d'un utilisateur
 export async function readNotification(req:Request,res:Response) {
     const userId=req.user?.id ?? "";
-    res.json(await service.readNotif(userId));
+    res.json({notifications:await service.readNotif(userId)});
 }
 
+//DELETE /api/notifs/delete/:NotificationId
 //controleur pour supprimer une notification d'un utilisateur
 export async function deleteNotification(req:Request <{notificationId:string}>,res:Response) {
     const userId=req.user?.id?? "";
     const notificationId = req.params.notificationId ?? "";
     res.json(await service.deleteNotif(userId,notificationId))
 }
-
-//controleur pour supprimer les notifications d'un utilisateur
+//DELETE /api/notifs/deleteAll
+//controleur pour supprimer toutes les notifications d'un utilisateur
 export async function deleteAllNotifications(req:Request,res:Response) {
     const userId=req.user?.id?? "";
     res.json(await service.deleteAllNotif(userId));
 }
 
+// PATCH /api/notifs/makeAsRead/:NotificationId
 //controlleur pour marquer une notification d'un utilisateur comme lue
 export async function makeAsRead(req:Request<{notificationId:string}>,res:Response) {
     const userId=req.user?.id?? "";
@@ -45,6 +48,7 @@ export async function makeAsRead(req:Request<{notificationId:string}>,res:Respon
 
 }
 
+// PATCH /api/notifs/makeAllAsRead
 //controlleur pour marquer les notifications d'un utilisateur comme lues
 export async function makeAllAsRead(req:Request,res:Response) {
     const userId=req.user?.id?? "";

@@ -1,10 +1,12 @@
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { FolderKanban, LogOut, UserRound } from 'lucide-react'
+import { Bell, Circle, FolderKanban, LogOut, UserRound } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 import { useAuth } from '../../hooks/useAuth'
 import { EmailVerificationBanner } from '../EmailVerificationBanner'
+import { NotificationCenter } from '../ui/NotificationCenter'
 import { Logo } from '../Logo'
+import { useEffect, useState } from 'react'
 
 const NAV = [
   { to: '/', label: 'Projets', icon: FolderKanban, end: true },
@@ -17,6 +19,10 @@ const NAV = [
 export function AppLayout() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
+  const [unreadNotifications,setUnreadNotifications]=useState(0);
+  const [isVisible,setIsVisible]=useState(false);
+
+  
 
   async function handleLogout() {
     await logout()
@@ -55,9 +61,21 @@ export function AppLayout() {
               <p className="font-medium">{user?.name ?? user?.email}</p>
               {user?.role === 'ADMIN' && <p className="text-xs text-accent-400">Administrateur</p>}
             </div>
-            <button>
-              
+
+            <button
+              className="relative p-1.5  cursor-pointer hover:bg-white/10 text-navy-200 hover:text-white rounded-md "
+              onClick={()=>{setIsVisible(prev=>!prev)}}
+            >
+              {
+                unreadNotifications!==0 &&
+                <div className=" absolute right-1.5 size-3 text-white! text-[8px]   bg-red-600! font-bold rounded z-10" >
+                  {unreadNotifications>9 ?"9+" : unreadNotifications}
+                </div>
+              }
+
+              <Bell  className="size-6 " />
             </button>
+
             <button
               type="button"
               onClick={handleLogout}
@@ -71,7 +89,11 @@ export function AppLayout() {
       </header>
 
       <EmailVerificationBanner />
-
+      <NotificationCenter 
+        isVisible={isVisible} 
+        setIsVisible={setIsVisible} 
+        setUnreadNotifications={setUnreadNotifications}
+      />
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         <Outlet />
       </main>

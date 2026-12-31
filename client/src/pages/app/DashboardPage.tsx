@@ -162,7 +162,7 @@ function CreateProjectForm({ onCreated }: { onCreated: (project: ProjectListItem
   )
 }
 
-function EmptyState({ icon, title, text }: { icon: ReactNode; title: string; text: string }) {
+ export function EmptyState({ icon, title, text }: { icon: ReactNode; title: string; text: string }) {
   return (
     <div className="mt-6 flex flex-col items-center rounded-xl border-2 border-dashed border-slate-200 px-6 py-14 text-center">
       <div className="flex size-12 items-center justify-center rounded-full bg-slate-100">{icon}</div>

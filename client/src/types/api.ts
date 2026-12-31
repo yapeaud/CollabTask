@@ -41,3 +41,13 @@ export interface ApiErrorBody {
     details?: Array<{ path: string; message: string }>
   }
 }
+
+export interface NotificationItem {
+  author: string
+  createdAt: Date
+  id: string
+  isRead:boolean
+  message:string
+  projectId:string
+  projectName:string
+}
